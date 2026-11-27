@@ -21,3 +21,9 @@ Not urgent. firkin adoption is expected to be slow, so this is groundwork for th
 
 - Before forking, check whether upstream curl, an existing fork, or another tool already covers HTTP over a Windows named pipe.
 - If nothing does, decide between an upstream contribution and an nqaf-carried curl fork.
+
+## Grill Log
+
+### 2026-11-26
+
+- Q: Which route: AF_UNIX on Windows in firkin (no curl change), upstream `--named-pipe`, an nqaf curl fork, or keep named pipes plus a bridge? — A: AF_UNIX on Windows in firkin. Stock curl on Windows (including the System32 `curl.exe`, 8.13.0, feature `UnixSockets`) already supports `--unix-socket` over Windows AF_UNIX. Windows versions older than 1803 (no AF_UNIX) don't matter. No curl change is needed.
