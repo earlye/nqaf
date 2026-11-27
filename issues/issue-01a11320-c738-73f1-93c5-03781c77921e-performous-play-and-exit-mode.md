@@ -148,3 +148,7 @@ Performous references are from upstream master `947b1be`
 
 - Update: the firkin v1 design grill reversed the integration direction; firkin launches Performous through `firkin-wrapper-performous`. See "Update 2026-10-19" at the top of this file.
 - Retitled from "search and download songs via the firkin CLI" to match the reversal. Implementation deferred until firkin needs it.
+
+### 2026-11-26
+
+- Q: Build now, or keep deferring until firkin has `play` and a wrapper interface? (As of 2026-10-27, firkin has `get-dir` but no `play` and no wrapper code. Its design defers wrapper event names and fields and treats scores as opaque.) — A: Build now. Because firkin does not read the score, Performous only has to emit a format that suits `firkin-wrapper-performous`, which we also write; the wrapper can translate it later.
