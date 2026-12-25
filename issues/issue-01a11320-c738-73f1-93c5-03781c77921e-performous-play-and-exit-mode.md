@@ -38,15 +38,17 @@ The full spec is `performous/prompts/feature-002.md`. In short:
   slot, track, difficulty and total score (0..10000). Instruments add
   percent of notes hit, longest streak, extra notes, overdrive activations
   and failed-out; singers add counts of per-line ratings.
-- **`--events <path>`** writes live JSON lines (`event` plus `t`, seconds
-  from song start): `song_loaded`, `song_started`, `player_joined`,
+- **`--events <path>`** writes live JSON lines. Each has an `event` field;
+  events during a song also carry the song's index and `t`, seconds from
+  song start. The events are `song_loaded`, `song_started`, `player_joined`,
   `score`, `streak`, `overdrive_on`, `overdrive_off`, `failed_out`,
   `song_ended`, `exiting`. Readers ignore unknown events. Events go to a
   path rather than stdout, because Performous logs to stdout.
 - **Exit codes:** 0 all songs finished; 1 fatal error (unchanged); 2 bad
   play-mode usage; 3 a song failed to load; 4 play stopped early; 5 the
   score file could not be written. The score file still covers finished
-  songs.
+  songs. Bad usage includes an unknown option when `--play` is given;
+  upstream exits 0 for unknown options.
 - **No config write-back** in play mode, so the positional arguments never
   replace the user's `paths/songs`.
 - **Startup trimming:** no library scan or `songs.json` rewrite, no intro,
@@ -55,7 +57,7 @@ The full spec is `performous/prompts/feature-002.md`. In short:
 
 **Rejected:** an in-game firkin song browser plus JSON-lines CLI
 integration inside Performous. It is a large patch that duplicates a
-library manager in every player, and firkin is now the library.
+library manager in every player, and firkin is the library.
 
 ## Relevant files
 
@@ -95,7 +97,7 @@ Related upstream issues: performous#4 "Content distribution over torrent"
 
 ## Blocked by
 
-Nothing. The firkin design now lives at `firkin-media/firkin`, and since
+Nothing. The firkin design lives at `firkin-media/firkin`, and since
 firkin treats scores as opaque, this work does not wait on it.
 
 ## Grill Log

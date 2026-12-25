@@ -25,8 +25,8 @@ Upstream Performous cannot do this today:
 - A song with more than one vocal track opens a duet menu in
   `ScreenSing::prepareVoicesMenu`, which waits for Start (or for a 10-second
   timeout through `m_DuetTimeout`).
-- Score data is never written anywhere a program can read it. Worse, it is
-  thrown away in several places before the song ends:
+- Score data is never written anywhere a program can read it, and
+  Performous discards it in several places before the song ends:
   `ScreenSing::instrumentLayout` erases instruments whose `dead()` is true,
   the `ScoreWindow` constructor erases singers with a score under 500 and
   instruments with a score under 100, and `ScreenSing::exit` destroys
@@ -48,9 +48,9 @@ find code by the function and class names.
 
 Put the new logic in new files (for example `game/playmode.hh` and
 `game/playmode.cc`; `game/CMakeLists.txt` picks up new `game/*.cc` files by
-glob) and keep the edits to existing files small. Keep the pure parts (song
-argument resolution, line-rating buckets, building the JSON documents,
-formatting one event line) free of SDL and OpenGL so that unit tests in
+glob) and keep the edits to existing files small. Keep the pure parts
+(resolving song arguments, choosing line-rating buckets, building the JSON
+documents, formatting one event line) free of SDL and OpenGL so that unit tests in
 `testing/` can link them.
 
 ### Command line
@@ -92,19 +92,31 @@ Exit codes:
 | Code | Meaning |
 |---|---|
 | 0 | Every song was played to its end. |
-| 1 | Unchanged from upstream: a fatal error (the `catch` in `main()` that calls `fatalError`), or a program-options parse error. |
-| 2 | Bad play-mode usage: `--play` with no songs, `--score-out` or `--events` without `--play`, or the events or score path cannot be opened for writing at startup. |
-| 3 | A song failed to load: a missing file, an ambiguous or empty folder, a header that does not parse, or `loadNotes` throwing in `ScreenSing::enter`. Play stops at that song. |
+| 1 | Unchanged from upstream: a fatal error (the `catch` in `main()` that calls `fatalError`), or a program-options parse error other than an unknown option. |
+| 2 | Bad play-mode usage: `--play` with no songs, `--score-out` or `--events` without `--play`, an unknown option when `--play` is given, or the events or score path cannot be opened for writing at startup. |
+| 3 | A song failed to load: a missing file, an ambiguous or empty folder, or a header that does not parse (all found before any song plays, so nothing is played); or `loadNotes` throwing in `ScreenSing::enter` (play stops at that song, and earlier songs are in the file). |
 | 4 | Play was stopped early: someone chose Quit, pressed Cancel in the first second of a song, closed the window, or pressed Alt+F4. |
 | 5 | Every song finished, but writing the score file at exit failed. |
 
-`main()` returns `EXIT_SUCCESS` unconditionally today. Have `mainLoop` return
-an exit code and have `main()` return it; store the code on `Game` (or on the
-play-session object below), because `Game::finished()` is how every exit
-path ends the main loop.
+A failed score write only changes exit code 0 into 5. When the code is
+already 1, 3 or 4, a failed write is logged and the code stays as it is.
 
-Play stops at the first song that fails to load rather than skipping it. The
-wrapper can see which song failed in the score file and can relaunch with
+Upstream `main()` returns `EXIT_SUCCESS` after the main loop, and also when
+`po::store` throws `unknown_option` (it prints the usage text first). In the
+`unknown_option` catch, return 2 instead when any `argv` entry is exactly
+`--play`; otherwise keep the upstream behaviour. Without this, a mistyped
+flag such as `--scoreout` would exit 0, which the wrapper would read as
+"every song was played".
+
+Have `mainLoop` return an exit code and have `main()` return it. Store the
+code on `Game` (or on the play-session object below), because
+`Game::finished()` is how every exit path ends the main loop. If
+`finished()` is called in play mode before any code has been set, treat it
+as a quit with code 4. This covers closing the window and Alt+F4, which call
+`gm.finished()` from `checkEvents` in `game/main.cc`.
+
+Play stops at the first song whose `loadNotes` fails rather than skipping
+it. The wrapper can see which song failed in `stopped` and can relaunch with
 the rest; skipping silently would make the reported setlist differ from what
 the wrapper asked for.
 
@@ -127,8 +139,13 @@ In `mainLoop`, in play mode:
 - After the main loop, skip `writeConfig(gm)`. Play mode never writes
   `config.xml`.
 - Write the score file and emit `exiting` on the way out, including when the
-  window is closed. If an exception reaches the fatal-error `catch` in
-  `main()`, still try to write the score file for the songs that finished.
+  window is closed.
+- The play session lives in `mainLoop`, so it is gone by the time an
+  exception reaches the fatal-error `catch` in `main()`. In play mode, catch
+  exceptions in `mainLoop` around the main loop, write the score file for
+  the songs that finished with `result` set to `"fatal_error"` and exit
+  code 1, emit `exiting`, and rethrow so that `main()` still calls
+  `fatalError`.
 
 In `ScreenSing`, only in play mode:
 
@@ -138,14 +155,20 @@ In `ScreenSing`, only in play mode:
   return from `enter()` without starting the music.
 - **Duet and track menu.** In `prepareVoicesMenu`, fill in the same default
   choices that it sets up today (duet mode on; every other player gets the
-  second duet track), then call `setupVocals()` directly. Do not open the
-  menu and do not wait for `m_DuetTimeout`.
-- **Pause menus.** In `createPauseMenu`, show only Resume and Quit. Leave out
-  Restart, Skip and Abort (Abort marks the song broken, and Restart would
-  mix two attempts into one result). In `InstrumentGraph::setupPauseMenu`,
-  leave out Restart, and make Quit stop play instead of going to "Songs".
+  second duet track). Do not open the menu and do not wait for
+  `m_DuetTimeout`. Upstream already ends the function with
+  `if (tracks.size() <= 1) setupVocals();`. In play mode, replace that line
+  with a call to `setupVocals()` for every song, so that it runs exactly
+  once.
+- **Quit and pause menus.** In `createPauseMenu`, show only Resume and Quit.
+  Leave out Restart, Skip and Abort (Abort marks the song broken, and
+  Restart would mix two attempts into one result). In
+  `InstrumentGraph::setupPauseMenu`, leave out Restart. Several instrument
+  items go to "Songs" today: Quit in `InstrumentGraph::setupPauseMenu`,
+  Quit in `GuitarGraph::setupJoinMenu` and `DanceGraph::setupJoinMenu`, and
+  `InstrumentGraph::quit(int)`. Make each of them stop play instead. Every
   Quit, and Cancel within the first second in `ScreenSing::manageEvent`,
-  stop play with exit code 4 and call `Game::finished()`.
+  stops play with exit code 4 and calls `Game::finished()`.
 - **End of song.** `ScreenSing::draw` skips the score window when
   `game/karaoke_mode` is set and the song has no instrument tracks. In play
   mode, ignore that shortcut and always take the score-window path, because
@@ -156,12 +179,17 @@ In `ScreenSing`, only in play mode:
   engine thread has just been stopped with `m_engine->kill()`, so reading
   `m_database.cur` from the main thread is safe. Capture before the
   `ScoreWindow` constructor runs, because it erases low-scoring players.
+  Read singers from `m_database.cur` only when `m_engine` is non-null:
+  only the `Engine` constructor clears `cur`, so a song without an engine
+  (no vocal track, or no microphones) would otherwise report the previous
+  song's singers. Store the song's result in the session and rewrite the
+  score file right here, so that a song that reached the score window is in
+  the file even if play stops during the results window.
 - **Results window.** Keep it. It still closes after `game/results_timeout`
   seconds through `m_quitTimer`, and Start or Cancel still skips it.
 - **Next song.** In `activateNextScreen`, skip `m_database.addSong`, the
   hiscore check, and the switch to "Players" or "Playlist". Instead, emit
-  `song_ended`, store the song's result, rewrite the score file, and then
-  either `setSong(next song)` and `activateScreen("Sing")` (the screen exits
+  `song_ended` with the result that was stored at capture, and then either `setSong(next song)` and `activateScreen("Sing")` (the screen exits
   and enters again, as Restart already does), or, after the last song, set
   exit code 0 and call `Game::finished()`.
 
@@ -196,8 +224,10 @@ Every player in a song gets an integer `player` slot that is unique within
 that song. Singers get slots 0 to N-1 in microphone order (the order of
 `m_audio.analyzers()`, which is also the order of `m_database.cur`) when the
 `Engine` is created in `setupVocals`. Each instrument or dance player gets the
-next free slot when it is pushed into `m_instruments` in
-`ScreenSing::manageEvent`, and keeps it for the rest of the song. The wrapper
+next slot from a per-song counter when it is pushed into `m_instruments` in
+`ScreenSing::manageEvent`, and keeps it for the rest of the song. The
+counter starts at the number of singers and only goes up, so a slot is never
+reused within a song, even after a player is erased from `m_instruments`. The wrapper
 may attach names to slots later; Performous does not know player names.
 
 Each player also has an `input` string: `"mic:" + Analyzer::getId()` for a
@@ -260,13 +290,16 @@ Fields:
 
 - `version`: 1. Later versions may add fields and event types without
   changing the version; readers must ignore fields they do not know.
-- `result`: `"completed"`, `"load_failed"` or `"quit"`. `exit_code` is the
-  process exit code. (The `exiting` event can also report
-  `"score_write_failed"` with exit code 5; the file cannot, since writing it
-  failed.)
+- `result`: `"completed"` (exit code 0), `"load_failed"` (3), `"quit"` (4),
+  `"fatal_error"` (1) or `"score_write_failed"` (5). `exit_code` is the
+  process exit code. Only the `exiting` event can report
+  `"score_write_failed"`, because in that case the file could not be
+  written.
 - `stopped`: `null` when every song finished. Otherwise
   `{"index", "arg", "reason", "message"}` for the song where play stopped,
-  with `reason` set to `"load_failed"` or `"quit"`.
+  with `reason` set to `"load_failed"`, `"quit"` or `"fatal_error"`. If play
+  stopped outside a song (for example a fatal error between songs), `index`
+  and `arg` are those of the next song that would have played.
 - `songs`: only songs that reached the end of the song (the point where the
   score window is created), in play order. `arg` is the command-line argument
   as given; `path` is the song file that was played.
@@ -358,7 +391,7 @@ The events in version 1:
 
 | `event` | When | Other fields |
 |---|---|---|
-| `song_loaded` | End of `ScreenSing::enter`, after `loadNotes` succeeded. No `t`. | `arg`, `path`, `artist`, `title`, and `vocal_tracks`, `instrument_tracks`, `dance_tracks` (arrays of track names) |
+| `song_loaded` | End of `ScreenSing::enter`, after `loadNotes` succeeded. Has `song` but no `t`. | `arg`, `path`, `artist`, `title`, and `vocal_tracks`, `instrument_tracks`, `dance_tracks` (arrays of track names) |
 | `song_started` | When play mode starts the music: the end of `setupVocals`, where it calls `m_audio.pause(false)`. | none |
 | `player_joined` | Singers: in `setupVocals`, one event per microphone after the `Engine` is created. Instruments: when `InstrumentGraph::doUpdates` first sets `m_ready` (the join menu has closed and the track and difficulty are chosen). | `player`, `input`, `part`, `track`, `difficulty` |
 | `score` | Singers: once per lyric line, at the same point where `line_ratings` is counted. Instruments: at most once per second of song time while the player is in the song, and only if the score changed since the last event. | `player`, `score`; singers add `line_rating` (the bucket name); instruments add `streak` |
@@ -414,7 +447,8 @@ in `ScreenSing::setupVocals`, which can pass it the session pointer.
      `exiting`.
    - A song argument that does not exist: exit code 3 before the window
      opens, and an empty `songs` array.
-   - `--play` with no songs, and `--score-out` without `--play`: exit code 2.
+   - `--play` with no songs, `--score-out` without `--play`, and `--play`
+     with a mistyped option such as `--scoreout`: exit code 2.
    - `database.xml` and the `songs.json` cache have the same modification
      time as before the run.
    - The log shows no library scan ("Scanning directory=...") and no web
