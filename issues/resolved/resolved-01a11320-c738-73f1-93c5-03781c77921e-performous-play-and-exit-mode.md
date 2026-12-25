@@ -1,95 +1,105 @@
 # performous: play-and-exit mode with score output, for launch by firkin
 
-## Update 2026-10-19
-
-Implementation is deferred until firkin needs it.
-
-**Update 2026-10-19 (from the firkin v1 design grill, firkin-media/firkin `issues/issue-01a140c1-6bd6-7ef0-94f6-4782b5140b2c-firkin-v1-design.md`):**
-The direction of integration is reversed. Performous no longer calls firkin. **firkin launches Performous** through a wrapper (`firkin-wrapper-performous`). ADR 0001, "host apps shell out to the firkin CLI", is superseded by firkin ADR 0004. The Performous work is now:
-1. **A "play these songs, then exit" mode.** Performous already accepts song directories as repeatable positional args (`game/main.cc`, the `songdir` option). What's missing is starting the given song immediately and exiting when it's done.
-2. **Score output** that the wrapper can read and report back to firkin: song total, per-performer totals, percent of notes hit, extra notes. The format is to be decided with the wrapper.
-3. **Startup trimming** in the fork, so launching once per song or per set is fast.
-
-**Rejected:** an in-game firkin song browser plus JSON-lines CLI integration inside Performous. It's a large patch that duplicates a library manager in every player. firkin is now the library: browsing, search, download and p2p.
-
 ## Context
 
-Wanted: Performous can search online song catalogs and download songs
-from them, instead of the user finding song packages and copying them
-into a songs directory by hand.
+firkin (`firkin-media/firkin`) is the song library: it handles browsing,
+search, download and p2p sync. It launches Performous through a wrapper,
+`firkin-wrapper-performous`, which we also write. firkin ADR 0004 records
+this direction and supersedes ADR 0001 ("host apps shell out to the firkin
+CLI"), so Performous never calls firkin. (This paragraph replaces the
+"Update 2026-10-19" section that the Grill Log refers to.)
 
-This is done through **firkin**
-(`issues/issue-01a140c1-6bd6-7ef0-94f6-4782b5140b2c-firkin-v1-design.md`,
-to live at `firkin-media/firkin`). firkin is a standalone, MIT-licensed
-Rust tool for selective media sync. Its CLI is the integration contract
-for host apps. How Performous uses it:
+firkin treats scores as opaque. Performous only has to emit a format that
+suits the wrapper, and the wrapper can translate it later.
 
-- **Search:** Performous runs `firkin` and reads JSON results. It
-  filters on the `rhythm-game/song@1` `charts` field for formats it can
-  play: UltraStar `.txt`, Frets on Fire `song.ini` + `notes.mid`,
-  StepMania `.sm`, SingStar `notes.xml`. It can't play Clone Hero
-  `notes.chart`.
-- **Fetch:** Performous runs `firkin` to fetch a pinned song into a
-  configured songs directory and reads JSON-lines progress on stdout.
-  When the fetch completes, it calls `Songs::reload()`.
-- **No networking in Performous.** It needs no HTTP client, BitTorrent,
-  or link-time dependency on firkin. Choosing catalogs, following
-  references and pinning all happen in firkin.
+The live events have a second use beyond reporting. In a bar where an
+extended Performous replaces traditional karaoke, the wrapper could drive a
+second display that explains the gameplay to casual attendees, or fire
+pyrotechnics when a player activates overdrive.
 
 Performous is tracked in nqaf: upstream `performous/performous`
 (`performous/upstream.txt`), fork `earlye-forks/performous`
-(`performous/fork.txt`). This work becomes nqaf fork feature
-`performous/prompts/feature-002.md`, following `feature-000` (README
-fork notice) and `feature-001` (fork-local macOS DMG workflow).
+(`performous/fork.txt`). This work is fork feature
+`performous/prompts/feature-002.md`, after `feature-000` (README fork
+notice) and `feature-001` (fork-local macOS DMG workflow).
 
-Related upstream issues:
+## Decisions
 
-- performous#4 "Content distribution over torrent" (open)
-- performous#551 "download audio/video from youtube" (open, contested
-  on legality)
+The full spec is `performous/prompts/feature-002.md`. In short:
+
+- **`--play`** turns the positional arguments into an ordered list of songs
+  (each a song file, or a folder holding exactly one chart). Performous
+  starts the first song at once, skipping the intro and the song browser,
+  plays the rest in order, and exits after the last one.
+- **Non-interactive.** The duet/track menu starts with its default choice.
+  The results window stays, closes after `game/results_timeout`, and Start
+  skips it. No hiscore name entry, no hiscore or `database.xml` writes.
+- **`--score-out <path>`** writes one JSON document (format version 1):
+  per song, the song identity and one entry per player with a `player`
+  slot, track, difficulty and total score (0..10000). Instruments add
+  percent of notes hit, longest streak, extra notes, overdrive activations
+  and failed-out; singers add counts of per-line ratings.
+- **`--events <path>`** writes live JSON lines. Each has an `event` field;
+  events during a song also carry the song's index and `t`, seconds from
+  song start (`song_loaded` has no `t`). The events are `song_loaded`,
+  `song_started`, `player_joined`, `score`, `streak`, `overdrive_on`, `overdrive_off`, `failed_out`,
+  `song_ended`, `exiting`. Readers ignore unknown events. Events go to a
+  path rather than stdout, because Performous logs to stdout.
+- **Exit codes:** 0 all songs finished; 1 fatal error (unchanged); 2 bad
+  play-mode usage; 3 a song failed to load; 4 play stopped early; 5 the
+  score file could not be written. The score file still covers finished
+  songs. Bad usage includes an unknown option when `--play` is given;
+  upstream exits 0 for unknown options.
+- **No config write-back** in play mode, so the positional arguments never
+  replace the user's `paths/songs`.
+- **Startup trimming:** no library scan or `songs.json` rewrite, no intro,
+  no web server, no backgrounds scan. The webcam is left alone.
+- Without `--play`, behaviour is unchanged.
+
+**Rejected:** an in-game firkin song browser plus JSON-lines CLI
+integration inside Performous. It is a large patch that duplicates a
+library manager in every player, and firkin is the library.
 
 ## Relevant files
 
-Performous references are from upstream master `947b1be`
-(2026-08-31).
+Performous references are from upstream `cde58ef`; the prompt names the
+functions involved.
 
-- **`game/songs.cc`**
-  - `:68-78`: `Songs::reload()` starts a background rescan (an mtime
-    cache plus a full-library walk). There is no add-one-song API.
-  - `:291`: the scan filter regex,
-    `(\.txt|^song\.ini|^notes\.xml|\.sm)$`.
-  - `:311`: skips `._*` and `.#*` junk files.
-- **`data/config/schema.xml:449-469`**: the `paths/songs` (user) and
-  `paths/system-songs` (defaults) song directories.
-- **`game/screen_songs.cc:164-165`**: Ctrl/Cmd+R rescans the library.
-- **`game/songparser.cc:77-92`**: format sniffing order (SingStar XML,
-  StepMania, UltraStar, Frets on Fire `song.ini`).
-- **`game/CMakeLists.txt:189-228`**: `ENABLE_WEBSERVER` AUTO/ON/OFF.
-  This is the precedent if firkin integration becomes an optional build
-  feature.
-- **nqaf files:**
-  - `performous/prompts/feature-000.md`, `performous/prompts/feature-001.md`:
-    existing fork feature prompts, which the new one follows.
-  - `performous/upstream.txt`, `performous/fork.txt`: the upstream and
-    fork repos.
+- **`game/main.cc`**: `boost::program_options` setup; positional `songdir`
+  arguments replace `paths/songs` through `confOverride`; `mainLoop`
+  activates "Intro" and calls `writeConfig(gm)` on exit; `main()` always
+  returns `EXIT_SUCCESS`.
+- **`game/screen_sing.cc`**: `enter`, `prepareVoicesMenu` (duet menu),
+  `createPauseMenu`, `instrumentLayout` (erases dead instruments),
+  `activateNextScreen` (goes to "Players" or "Playlist"), `exit` (destroys
+  the engine and instruments), and the two `ScoreWindow` construction
+  sites.
+- **`game/scorewindow.cc`**: the constructor drops low-scoring singers and
+  instruments.
+- **`game/player.cc`**, **`game/player.hh`**, **`game/engine.cc`**: vocal
+  score (`m_score`, 0..1) and per-line rating (`calcRowRank`,
+  `m_prevLineScore`), updated on the engine thread.
+- **`game/layout_singer.cc`**: the thresholds of the on-screen line-rating
+  text.
+- **`game/guitargraph.cc`**, **`game/dancegraph.cc`**,
+  **`game/instrumentgraph.hh`**: chord hit records, streaks, God Mode
+  (`activateStarpower`), the wrong-note penalty (`GuitarGraph::fail`), and
+  `dead()`.
+- **`game/songs.cc`**, **`game/backgrounds.hh`**, **`game/webserver.cc`**,
+  **`game/database.cc`**: startup scans, the web server, and
+  `database.xml` saving.
+- **`game/log.cc`**: logs go to stdout.
+- **nqaf files:** `performous/prompts/feature-002.md` (the spec);
+  `performous/prompts/feature-000.md` and `feature-001.md`;
+  `performous/upstream.txt` and `performous/fork.txt`.
+
+Related upstream issues: performous#4 "Content distribution over torrent"
+(open), performous#551 "download audio/video from youtube" (open).
 
 ## Blocked by
 
-- `issues/issue-01a140c1-6bd6-7ef0-94f6-4782b5140b2c-firkin-v1-design.md`
-  (firkin v1: the CLI contract, the catalog format, the
-  `rhythm-game/song@1` type)
-
-## Open questions
-
-- **UI:** search, browse, pin, and upgrade-available prompts in
-  Performous. Alternatively, Performous could defer browsing to a
-  firkin UI.
-- **Install target:** which songs directory firkin installs into. It
-  could be a dedicated entry in `paths/songs`, or a new default.
-- **Finding the binary:** how Performous locates the `firkin` binary,
-  and how it behaves when firkin is absent.
-- **Build vs runtime:** whether integration is an optional build
-  feature (like `ENABLE_WEBSERVER`), detected at runtime, or both.
+Nothing. The firkin design lives at `firkin-media/firkin`, and since
+firkin treats scores as opaque, this work does not wait on it.
 
 ## Grill Log
 
@@ -148,3 +158,19 @@ Performous references are from upstream master `947b1be`
 
 - Update: the firkin v1 design grill reversed the integration direction; firkin launches Performous through `firkin-wrapper-performous`. See "Update 2026-10-19" at the top of this file.
 - Retitled from "search and download songs via the firkin CLI" to match the reversal. Implementation deferred until firkin needs it.
+
+### 2026-11-26
+
+- Q: Build now, or keep deferring until firkin has `play` and a wrapper interface? (As of 2026-10-27, firkin has `get-dir` but no `play` and no wrapper code. Its design defers wrapper event names and fields and treats scores as opaque.) — A: Build now. Because firkin does not read the score, Performous only has to emit a format that suits `firkin-wrapper-performous`, which we also write; the wrapper can translate it later.
+- Q: How does Performous hand scores to the wrapper: a file named by a flag, JSON lines on stdout, or both? — A: Both. `--score-out <path>` writes one JSON document at exit, and a separate flag turns on live JSON-lines events. Motivation: in a bar where an extended Performous replaces traditional karaoke, the harness could drive a second display that explains the gameplay to casual attendees, or fire pyrotechnics when a player triggers overdrive.
+- Research (upstream `cde58ef`): vocal scores are only a 0..10000 total per singer, with no note-hit count; instruments keep per-chord hit/miss records; nothing counts extra notes; score data is destroyed in `ScreenSing::exit()`, so it must be captured when `ScoreWindow` is built. Positional song dirs replace `paths/songs` in memory, and `writeConfig` at exit may persist that. nlohmann/json is already linked.
+
+### 2026-12-16
+
+- Q: Which live events go in v1: lifecycle only; lifecycle plus overdrive; or also running score, streak milestones and fail-outs? — A: All of them. Lifecycle (song loaded, song started, player joined, song ended with final scores, exiting), overdrive activated/ended per instrument player, running score updates (per vocal line, per instrument phrase), streak milestones, and a player failing out. One JSON object per line, with an `event` field and `t` measured from song start; new event types may be added without breaking the wrapper.
+- Q: How does play-and-exit mode handle the screens that wait for input (duet/track menu, results window, hiscore name entry)? — A: Performous is a minigame inside the wrapper: it never tracks high scores (no name entry, no `database.xml` hiscore writes) and only reports how each player/instrument did. The duet menu auto-starts with its default choice; the results window stays on `game/results_timeout` (Start skips it), then the next given song plays, or Performous exits after the last one.
+
+### 2026-12-24
+
+- Q: What goes in each player's score entry? — A: Track name, difficulty, total score (0..10000), and a `player` slot (mic or controller index; names may come from the wrapper later). Instruments add percent of notes hit (from per-chord hit/miss records), longest streak, a new extra-notes counter (at the wrong-strum/hit penalty point), overdrive activation count, and failed-out. Vocals add a breakdown of per-line ratings; no invented vocal percent-hit metric.
+- Accepted defaults (proposed with the final question, no objection): exit 0 when every song finishes, non-zero when a song fails to load or play is quit early, with the score file still written for finished songs; play mode never writes the config back; startup skips the library scan, intro screen, web server and backgrounds scan, and leaves the webcam alone.
