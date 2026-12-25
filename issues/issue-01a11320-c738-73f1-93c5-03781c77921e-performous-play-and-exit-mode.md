@@ -6,7 +6,8 @@ firkin (`firkin-media/firkin`) is the song library: it handles browsing,
 search, download and p2p sync. It launches Performous through a wrapper,
 `firkin-wrapper-performous`, which we also write. firkin ADR 0004 records
 this direction and supersedes ADR 0001 ("host apps shell out to the firkin
-CLI"), so Performous never calls firkin.
+CLI"), so Performous never calls firkin. (This paragraph replaces the
+"Update 2026-10-19" section that the Grill Log refers to.)
 
 firkin treats scores as opaque. Performous only has to emit a format that
 suits the wrapper, and the wrapper can translate it later.
