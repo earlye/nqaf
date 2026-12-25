@@ -50,8 +50,8 @@ Put the new logic in new files (for example `game/playmode.hh` and
 `game/playmode.cc`; `game/CMakeLists.txt` picks up new `game/*.cc` files by
 glob) and keep the edits to existing files small. Keep the pure parts
 (resolving song arguments, choosing line-rating buckets, building the JSON
-documents, formatting one event line) free of SDL and OpenGL so that unit tests in
-`testing/` can link them.
+documents, formatting one event line) free of SDL and OpenGL so that unit
+tests in `testing/` can link them.
 
 ### Command line
 
@@ -98,8 +98,15 @@ Exit codes:
 | 4 | Play was stopped early: someone chose Quit, pressed Cancel in the first second of a song, closed the window, or pressed Alt+F4. |
 | 5 | Every song finished, but writing the score file at exit failed. |
 
-A failed score write only changes exit code 0 into 5. When the code is
-already 1, 3 or 4, a failed write is logged and the code stays as it is.
+Only the score write at exit can produce code 5, and only when the code
+would otherwise be 0. When the code is already 1, 3 or 4, a failed write is
+logged and the code stays as it is. A failed write after a song (see
+"Capture results" below) is logged and never changes the exit code; the
+write at exit tries again.
+
+Once every song has a stored result, the run counts as completed with code
+0, even if someone quits or closes the window during the last song's
+results window. A fatal error still gives code 1.
 
 Upstream `main()` returns `EXIT_SUCCESS` after the main loop, and also when
 `po::store` throws `unknown_option` (it prints the usage text first). In the
@@ -142,7 +149,10 @@ In `mainLoop`, in play mode:
   window is closed.
 - The play session lives in `mainLoop`, so it is gone by the time an
   exception reaches the fatal-error `catch` in `main()`. In play mode, catch
-  exceptions in `mainLoop` around the main loop, write the score file for
+  exceptions in `mainLoop` in a `try` that starts at `activateScreen("Sing")`
+  and covers the `gm.updateScreen()` call before the `while` loop (that call
+  runs the first song's `ScreenSing::enter`) as well as the loop itself.
+  In the handler, write the score file for
   the songs that finished with `result` set to `"fatal_error"` and exit
   code 1, emit `exiting`, and rethrow so that `main()` still calls
   `fatalError`.
@@ -152,7 +162,11 @@ In `ScreenSing`, only in play mode:
 - **Load failure.** In `ScreenSing::enter`, when `loadNotes` throws
   `SongParserException`, upstream activates "Songs" and keeps going. In play
   mode, record the failure, set exit code 3, call `Game::finished()`, and
-  return from `enter()` without starting the music.
+  return from `enter()` without starting the music. The main loop still
+  draws one more frame after `enter()` returns, and with no music playing
+  `ScreenSing::draw` would reach the score-window branch. So, in play mode,
+  make `ScreenSing::draw` and `ScreenSing::manageEvent` skip capture and the
+  score window once the session has an exit code set.
 - **Duet and track menu.** In `prepareVoicesMenu`, fill in the same default
   choices that it sets up today (duet mode on; every other player gets the
   second duet track). Do not open the menu and do not wait for
@@ -184,14 +198,17 @@ In `ScreenSing`, only in play mode:
   (no vocal track, or no microphones) would otherwise report the previous
   song's singers. Store the song's result in the session and rewrite the
   score file right here, so that a song that reached the score window is in
-  the file even if play stops during the results window.
+  the file even if play stops during the results window. If play stops
+  during the results window, emit that song's `song_ended` before
+  `exiting`.
 - **Results window.** Keep it. It still closes after `game/results_timeout`
   seconds through `m_quitTimer`, and Start or Cancel still skips it.
 - **Next song.** In `activateNextScreen`, skip `m_database.addSong`, the
   hiscore check, and the switch to "Players" or "Playlist". Instead, emit
-  `song_ended` with the result that was stored at capture, and then either `setSong(next song)` and `activateScreen("Sing")` (the screen exits
-  and enters again, as Restart already does), or, after the last song, set
-  exit code 0 and call `Game::finished()`.
+  `song_ended` with the result that was stored at capture. Then either call
+  `setSong(next song)` and `activateScreen("Sing")` (the screen exits and
+  enters again, as Restart already does), or, after the last song, set exit
+  code 0 and call `Game::finished()`.
 
 No hiscore name entry, no `Database::addHiscore`, and no `database.xml`
 writes in play mode. Give `Database` a way to skip both `load()` and the
@@ -226,9 +243,10 @@ that song. Singers get slots 0 to N-1 in microphone order (the order of
 `Engine` is created in `setupVocals`. Each instrument or dance player gets the
 next slot from a per-song counter when it is pushed into `m_instruments` in
 `ScreenSing::manageEvent`, and keeps it for the rest of the song. The
-counter starts at the number of singers and only goes up, so a slot is never
-reused within a song, even after a player is erased from `m_instruments`. The wrapper
-may attach names to slots later; Performous does not know player names.
+counter starts at the number of singers and only goes up, so a slot is
+never reused within a song, even after a player is erased from
+`m_instruments`. The wrapper may attach names to slots later; Performous
+does not know player names.
 
 Each player also has an `input` string: `"mic:" + Analyzer::getId()` for a
 singer (for example `"mic:blue"`), and `m_dev->source.toString()` for an
@@ -291,15 +309,18 @@ Fields:
 - `version`: 1. Later versions may add fields and event types without
   changing the version; readers must ignore fields they do not know.
 - `result`: `"completed"` (exit code 0), `"load_failed"` (3), `"quit"` (4),
-  `"fatal_error"` (1) or `"score_write_failed"` (5). `exit_code` is the
-  process exit code. Only the `exiting` event can report
+  `"fatal_error"` (1), `"score_write_failed"` (5) or `"in_progress"`.
+  `exit_code` is the process exit code. Only the `exiting` event can report
   `"score_write_failed"`, because in that case the file could not be
-  written.
+  written. Only the file written after a song, while play continues, has
+  `"in_progress"`, with `exit_code` and `stopped` both `null`; the write at
+  exit replaces it.
 - `stopped`: `null` when every song finished. Otherwise
   `{"index", "arg", "reason", "message"}` for the song where play stopped,
   with `reason` set to `"load_failed"`, `"quit"` or `"fatal_error"`. If play
-  stopped outside a song (for example a fatal error between songs), `index`
-  and `arg` are those of the next song that would have played.
+  stopped after the current song's result was stored (during its results
+  window, or between songs), `index` and `arg` are those of the next song
+  that would have played.
 - `songs`: only songs that reached the end of the song (the point where the
   score window is created), in play order. `arg` is the command-line argument
   as given; `path` is the song file that was played.
@@ -377,7 +398,8 @@ from the vocal engine thread, so guard each write and flush with a mutex.
 
 Every event has an `event` field. Events that happen during a song also have
 `song` (the song's index in the play list) and `t`: seconds from the start of
-the song, as a number. For events from the main thread, `t` is
+the song, as a number. The one exception is `song_loaded`, which has `song`
+but no `t`. For events from the main thread, `t` is
 `m_audio.getPosition()`. It can be negative during the lead-in, because
 instrument songs start at -5 seconds. For vocal events, `t` is the time of
 the engine step that produced them (`Engine::TIMESTEP` times the player's
@@ -399,7 +421,7 @@ The events in version 1:
 | `overdrive_on` | In `GuitarGraph::activateStarpower`, each time it activates (also when it activates again while already active). | `player` |
 | `overdrive_off` | In `GuitarGraph::engine`, the first frame where `m_starpower.get()` drops below 0.01 after an activation. `m_starpower` is an `AnimValue` that fades by itself, so keep a flag that is set on activation and cleared when this event fires. | `player` |
 | `failed_out` | Right before `ScreenSing::instrumentLayout` erases a player that went idle (see `failed_out` above). | `player`, `score` |
-| `song_ended` | In play mode's `activateNextScreen`, after the results window. `t` is the position at which the results were captured. | everything in that song's entry in the score file (`index`, `arg`, `path`, `artist`, `title`, `players`) |
+| `song_ended` | In play mode's `activateNextScreen`, after the results window. `t` is the position at which the results were captured. | everything in that song's entry in the score file except `index`, which the `song` field already carries: `arg`, `path`, `artist`, `title`, `players` |
 | `exiting` | Last line, just before the process exits. No `t`. | `result`, `exit_code`, `stopped` (same meanings as in the score file) |
 
 Instruments have no phrase markers in Performous, so the running score for
