@@ -40,8 +40,8 @@ The full spec is `performous/prompts/feature-002.md`. In short:
   and failed-out; singers add counts of per-line ratings.
 - **`--events <path>`** writes live JSON lines. Each has an `event` field;
   events during a song also carry the song's index and `t`, seconds from
-  song start (`song_loaded` has no `t`). The events are `song_loaded`, `song_started`, `player_joined`,
-  `score`, `streak`, `overdrive_on`, `overdrive_off`, `failed_out`,
+  song start (`song_loaded` has no `t`). The events are `song_loaded`,
+  `song_started`, `player_joined`, `score`, `streak`, `overdrive_on`, `overdrive_off`, `failed_out`,
   `song_ended`, `exiting`. Readers ignore unknown events. Events go to a
   path rather than stdout, because Performous logs to stdout.
 - **Exit codes:** 0 all songs finished; 1 fatal error (unchanged); 2 bad
